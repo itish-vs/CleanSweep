@@ -33,6 +33,10 @@ Missing folders remain visible and are reported as missing/skipped. Add more fol
 
 ## Build and publish on Windows
 
+[![Architecture diagram of itish-vs/cleansweep](https://gitdiagram.com/itish-vs/cleansweep/diagram.png)](https://gitdiagram.com/itish-vs/cleansweep?utm_source=readme&utm_medium=picture)
+
+[![Architecture diagram](https://gitdiagram.com/diagram-badge.svg)](https://gitdiagram.com/itish-vs/cleansweep?utm_source=readme&utm_medium=badge)
+
 ### Requirements
 
 - Windows 10 or Windows 11, x64.
