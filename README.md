@@ -11,7 +11,12 @@ Windows x64 WPF utility, .NET 10. Cleans contents of selected temporary/cache fo
 * **Privileges:** only the two memory commands request UAC. The same executable starts a short-lived helper with a fixed argument, enables `SeProfileSingleProcessPrivilege`, checks the NTSTATUS and exits without opening the main UI or loading settings. No third-party tools, downloaded executables, arbitrary elevated commands or persistent services. The NT memory-list interface is undocumented and may change; unsupported operations report failure. Run only from a trusted executable and location.
 * **Responsiveness:** maintenance runs off the WPF dispatcher, only one maintenance/folder-cleanup operation at a time per window. Existing cleanup remains limited to two file workers. Memory readings use a lightweight background snapshot every three seconds with overlap prevention, paused during maintenance; no per-process polling, forced GC, or continuous optimisation. No benchmark claims are made.
 
+<img width="926" height="843" alt="image" src="https://github.com/user-attachments/assets/63faa0e5-b19d-4b98-8eaf-87d687049890" />
+
+
 References: [GlobalMemoryStatusEx](https://learn.microsoft.com/windows/win32/api/sysinfoapi/nf-sysinfoapi-globalmemorystatusex), [Windows working sets](https://learn.microsoft.com/windows/win32/memory/working-set), [NT memory list layout](https://ntdoc.m417z.com/system_memory_list_information).
+
+[![Architecture diagram of itish-vs/cleansweep](https://gitdiagram.com/itish-vs/cleansweep/diagram.png)](https://gitdiagram.com/itish-vs/cleansweep?utm_source=readme&utm_medium=picture)
 
 ## Build on Windows
 
