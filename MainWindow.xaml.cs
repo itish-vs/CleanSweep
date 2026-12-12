@@ -2,6 +2,8 @@ using System.IO;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Windows;
+using System.Text.Json;
+using System.Windows.Threading;
 using CleanSweep.Models;
 using CleanSweep.Services;
 using Microsoft.Win32;
@@ -15,13 +17,34 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _cleanupCancellation;
     private bool _closeAfterCleanup;
     private bool _isBulkUpdatingSelection;
+    private bool _settingsValid = true;
+    private bool _maintenanceBusy;
+    private bool _ramRefreshRunning;
+    private bool _windowClosed;
+    private readonly DispatcherTimer _ramTimer = new() { Interval = TimeSpan.FromSeconds(3) };
+
+    private sealed class LatestProgress : IProgress<CleanupProgress>
+    {
+        private CleanupProgress? _latest;
+        public void Report(CleanupProgress value) => Interlocked.Exchange(ref _latest, value);
+        public CleanupProgress? Take() => Interlocked.Exchange(ref _latest, null);
+    }
 
     public MainWindow()
     {
         InitializeComponent();
         DataContext = this;
-        LoadFolders();
+        try { LoadFolders(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or System.Security.SecurityException or NotSupportedException)
+        {
+            _settingsValid = false;
+            SetBusyState(false);
+            StatusText.Text = "Configuration invalid. Repair localsetting.json and restart.";
+            Loaded += (_, _) => MessageBox.Show(this, ex.Message, "Settings could not be loaded", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
         UpdateLocationsCount();
+        _ramTimer.Tick += async (_, _) => await RefreshRamAsync();
+        Loaded += async (_, _) => { _ramTimer.Start(); await RefreshRamAsync(); };
     }
 
     public ObservableCollection<FolderEntry> Folders { get; } = [];
@@ -117,6 +140,7 @@ public partial class MainWindow : Window
 
     private async void CleanButton_Click(object sender, RoutedEventArgs e)
     {
+        if (!_settingsValid || _maintenanceBusy) return;
         if (_cleanupCancellation is not null)
         {
             _cleanupCancellation.Cancel();
@@ -150,6 +174,7 @@ public partial class MainWindow : Window
 
         string confirmation =
             $"This will permanently delete all files and nested folders inside {roots.Count} selected location(s).\n\n" +
+            string.Join("\n", roots.Take(8)) + (roots.Count > 8 ? $"\n...and {roots.Count - 8} more" : "") + "\n\n" +
             "The selected root folders will remain. Locked or protected items may be skipped.\n\n" +
             "Deleted items cannot be restored from Recycle Bin. Continue?";
 
@@ -174,7 +199,14 @@ public partial class MainWindow : Window
         ProgressText.Text = string.Empty;
         StatusText.Text = "Scanning selected folders…";
 
-        var progress = new Progress<CleanupProgress>(UpdateProgress);
+        var progress = new LatestProgress();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+        timer.Tick += (_, _) =>
+        {
+            if (!cancellationToken.IsCancellationRequested && progress.Take() is { } update)
+                UpdateProgress(update);
+        };
+        timer.Start();
 
         try
         {
@@ -183,19 +215,22 @@ public partial class MainWindow : Window
                 cancellationToken);
 
             cancellationToken.ThrowIfCancellationRequested();
+            progress.Take();
             CleanupProgressBar.IsIndeterminate = false;
             CleanupProgressBar.Maximum = Math.Max(1, plan.TotalItems);
             CleanupProgressBar.Value = 0;
             StatusText.Text = $"Found {plan.Files.Count:N0} files and {plan.Directories.Count:N0} folders. Starting cleanup…";
 
-            CleanupResult result = await _cleanupService.DeleteAsync(plan, progress, cancellationToken);
+            CleanupResult result = await Task.Run(() => _cleanupService.DeleteAsync(plan, progress, cancellationToken));
+            timer.Stop();
+            if (progress.Take() is { } finalProgress) UpdateProgress(finalProgress);
             ShowCleanupResult(result, plan.TotalItems);
         }
         catch (OperationCanceledException)
         {
             StatusText.Text = "Scan cancelled. No deletion was started.";
             ProgressText.Text = string.Empty;
-            MessageBox.Show(this,
+            if (!_closeAfterCleanup) MessageBox.Show(this,
                 "Cleanup was cancelled during scanning. No files or folders were deleted.",
                 "Cleanup cancelled", MessageBoxButton.OK, MessageBoxImage.Information);
         }
@@ -206,6 +241,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            timer.Stop();
             _cleanupCancellation.Dispose();
             _cleanupCancellation = null;
             SetBusyState(isBusy: false);
@@ -214,6 +250,116 @@ public partial class MainWindow : Window
                 _closeAfterCleanup = false;
                 Close();
             }
+        }
+    }
+
+    private static string FormatRam(ulong bytes) => $"{bytes / 1073741824d:N2} GiB";
+    private static string FormatDelta(long bytes) => $"{(bytes > 0 ? "+" : bytes < 0 ? "−" : "")}{Math.Abs(bytes / 1048576d):N1} MiB";
+
+    private void ShowRam(MemorySnapshot snapshot)
+    {
+        RamTotalText.Text = FormatRam(snapshot.Total);
+        RamUsedText.Text = FormatRam(snapshot.Used);
+        RamAvailableText.Text = FormatRam(snapshot.Available);
+        RamStandbyText.Text = snapshot.Standby is ulong standby ? FormatRam(standby) : "Unavailable";
+        RamUsageBar.Value = snapshot.Total == 0 ? 0 : Math.Clamp(snapshot.Used * 100d / snapshot.Total, 0, 100);
+        RamUsageBar.ToolTip = $"{RamUsageBar.Value:N0}% of usable physical RAM in use";
+    }
+
+    private async Task RefreshRamAsync()
+    {
+        if (_windowClosed || _maintenanceBusy || _ramRefreshRunning) return;
+        _ramRefreshRunning = true;
+        try
+        {
+            MemorySnapshot snapshot = await Task.Run(() => MemoryService.Read(includeLists: true));
+            if (!_windowClosed && !_maintenanceBusy) ShowRam(snapshot);
+        }
+        catch (Exception)
+        {
+            if (!_windowClosed && !_maintenanceBusy)
+            {
+                RamTotalText.Text = RamUsedText.Text = RamAvailableText.Text = RamStandbyText.Text = "Unavailable";
+                RamUsageBar.Value = 0;
+            }
+        }
+        finally { _ramRefreshRunning = false; }
+    }
+
+    private async void IconRepair_Click(object sender, RoutedEventArgs e)
+    {
+        if (_maintenanceBusy || _cleanupCancellation is not null) return;
+        if (MessageBox.Show(this,
+            "Explorer will be stopped and restarted. Desktop, taskbar and File Explorer windows may disappear temporarily. Finish any file transfers first. Only icon cache database files will be targeted. Continue?",
+            "Rebuild icon cache", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        await RunMaintenanceAsync("Rebuilding icon cache…", async () => await IconCacheService.RebuildAsync());
+    }
+
+    private async void ClearRam_Click(object sender, RoutedEventArgs e) => await RunMemoryAsync(MemoryAction.TrimWorkingSets);
+    private async void ClearStandby_Click(object sender, RoutedEventArgs e) => await RunMemoryAsync(MemoryAction.PurgeStandby);
+
+    private async Task RunMemoryAsync(MemoryAction action)
+    {
+        if (_maintenanceBusy || _cleanupCancellation is not null) return;
+        bool trim = action == MemoryAction.TrimWorkingSets;
+        string title = trim ? "Clear RAM" : "Empty standby list";
+        string warning = trim
+            ? "This trims working sets system-wide, including running apps. No apps are closed, but Windows may need to reload pages, temporarily slowing apps or games. Use only when troubleshooting memory pressure. Administrator approval is required. Continue?"
+            : "This discards reusable Windows standby cache. Standby memory is already available to apps. Clearing it may temporarily increase disk activity and reduce performance. Administrator approval is required. Continue?";
+        if (MessageBox.Show(this, warning, title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        MemorySnapshot before = default, after = default;
+        RamResultText.Text = "Measuring memory before operation…";
+        await RunMaintenanceAsync(title + "…", async () =>
+        {
+            before = MemoryService.Read(includeLists: true);
+            await MemoryService.RunElevatedAsync(action).ConfigureAwait(false);
+            await Task.Delay(350).ConfigureAwait(false);
+            after = MemoryService.Read(includeLists: true);
+            return title + " completed.";
+        }, () =>
+        {
+            ShowRam(after);
+            long availableDelta = MemorySnapshot.Delta(before.Available, after.Available);
+            var parts = new List<string> { $"Available: {FormatRam(before.Available)} → {FormatRam(after.Available)} ({FormatDelta(availableDelta)} change)" };
+            if (before.Standby is ulong standbyBefore && after.Standby is ulong standbyAfter)
+                parts.Add($"Standby: {FormatRam(standbyBefore)} → {FormatRam(standbyAfter)} ({FormatDelta(MemorySnapshot.Delta(standbyBefore, standbyAfter))})");
+            if (before.Free is ulong freeBefore && after.Free is ulong freeAfter)
+                parts.Add($"Free/zeroed: {FormatRam(freeBefore)} → {FormatRam(freeAfter)} ({FormatDelta(MemorySnapshot.Delta(freeBefore, freeAfter))})");
+            RamResultText.Text = string.Join("  |  ", parts) + "  •  Observed change, not guaranteed savings.";
+        }, () => RamResultText.Text = "Memory operation did not complete or could not be measured; no savings claimed.");
+    }
+
+    private async Task RunMaintenanceAsync(string busyMessage, Func<Task<string>> work, Action? onSuccess = null, Action? onFailure = null)
+    {
+        _maintenanceBusy = true;
+        SetBusyState(true);
+        CleanupProgressBar.IsIndeterminate = true;
+        ProgressText.Text = string.Empty;
+        StatusText.Text = busyMessage;
+        try
+        {
+            string result = await Task.Run(work);
+            onSuccess?.Invoke();
+            StatusText.Text = result;
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            onFailure?.Invoke();
+            StatusText.Text = "Administrator approval cancelled. No memory command was run.";
+        }
+        catch (Exception ex)
+        {
+            onFailure?.Invoke();
+            StatusText.Text = "Maintenance did not complete: " + ex.Message;
+            MessageBox.Show(this, StatusText.Text, "Maintenance", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _maintenanceBusy = false;
+            CleanupProgressBar.IsIndeterminate = false;
+            CleanupProgressBar.Value = 0;
+            SetBusyState(false);
+            await RefreshRamAsync();
         }
     }
 
@@ -230,7 +376,7 @@ public partial class MainWindow : Window
 
         CleanupProgressBar.IsIndeterminate = false;
         CleanupProgressBar.Maximum = Math.Max(1, update.Total);
-        CleanupProgressBar.Value = Math.Min(update.Completed, CleanupProgressBar.Maximum);
+        CleanupProgressBar.Value = Math.Max(CleanupProgressBar.Value, Math.Min(update.Completed, CleanupProgressBar.Maximum));
         ProgressText.Text = update.Total == 0
             ? string.Empty
             : $"{update.Completed:N0} / {update.Total:N0}";
@@ -258,7 +404,7 @@ public partial class MainWindow : Window
             $"Folders removed: {result.DeletedDirectories:N0}",
             $"Items that could not be deleted: {result.FailedItems:N0}",
             $"Scan errors or missing folders: {result.ScanErrors:N0}",
-            $"Junctions / linked folders skipped: {result.SkippedReparsePoints:N0}",
+            $"Junctions / linked items skipped: {result.SkippedReparsePoints:N0}",
             string.Empty,
             "Selected root folders were kept."
         };
@@ -287,10 +433,21 @@ public partial class MainWindow : Window
             lines.AddRange(result.ErrorSamples.Take(5).Select(item => "• " + item));
         }
 
-        MessageBox.Show(this, string.Join(Environment.NewLine, lines),
-            result.WasCancelled ? "Cleanup cancelled" : "Cleanup report",
-            MessageBoxButton.OK,
-            result.FailedItems > 0 || result.ScanErrors > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
+        if (_closeAfterCleanup) return;
+        var report = new System.Windows.Controls.TextBox
+        {
+            Text = string.Join(Environment.NewLine, lines), IsReadOnly = true,
+            TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = System.Windows.Controls.ScrollBarVisibility.Auto,
+            Padding = new Thickness(12), FontFamily = new System.Windows.Media.FontFamily("Segoe UI"), FontSize = 14
+        };
+        var dialog = new Window
+        {
+            Owner = this, Title = result.WasCancelled ? "Cleanup cancelled" : "Cleanup report",
+            Width = 680, Height = 500, MinWidth = 420, MinHeight = 260, Content = report,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false,
+            Background = (System.Windows.Media.Brush)FindResource("CardBrush")
+        };
+        dialog.ShowDialog();
     }
 
     private void AddFolderEntry(string path, bool isDefault, string displayName, bool isEnabled = true)
@@ -329,14 +486,14 @@ public partial class MainWindow : Window
             if (!_isBulkUpdatingSelection)
             {
                 SaveFolderSettings();
+                UpdateLocationsCount();
             }
-
-            UpdateLocationsCount();
         }
     }
 
     private void SaveFolderSettings()
     {
+        if (!_settingsValid) return;
         try
         {
             _settingsService.Save(new UserSettings
@@ -371,19 +528,33 @@ public partial class MainWindow : Window
 
     private void SetBusyState(bool isBusy)
     {
-        FolderListCard.IsEnabled = !isBusy;
-        AddFolderButton.IsEnabled = !isBusy;
-        SelectAllButton.IsEnabled = !isBusy;
-        ClearSelectionButton.IsEnabled = !isBusy;
-        CleanButton.IsEnabled = true;
-        CleanButton.Content = isBusy ? "Cancel cleanup" : "Clean selected folders";
+        FolderListCard.IsEnabled = !isBusy && _settingsValid;
+        AddFolderButton.IsEnabled = !isBusy && _settingsValid;
+        SelectAllButton.IsEnabled = !isBusy && _settingsValid;
+        ClearSelectionButton.IsEnabled = !isBusy && _settingsValid;
+        MaintenanceButtons.IsEnabled = !isBusy;
+        CleanButton.IsEnabled = _settingsValid && !_maintenanceBusy;
+        CleanButton.Content = _maintenanceBusy ? "Maintenance running…" : isBusy ? "Cancel cleanup" : "Clean selected folders";
         CleanButton.Background = isBusy ? System.Windows.Media.Brushes.IndianRed :
             (System.Windows.Media.Brush)FindResource("AccentBrush");
         CleanButton.MinWidth = 190;
     }
 
+    protected override void OnClosed(EventArgs e)
+    {
+        _windowClosed = true;
+        _ramTimer.Stop();
+        base.OnClosed(e);
+    }
+
     protected override void OnClosing(CancelEventArgs e)
     {
+        if (_maintenanceBusy)
+        {
+            e.Cancel = true;
+            StatusText.Text = "Maintenance is running. Close after the operation finishes.";
+            return;
+        }
         if (_cleanupCancellation is not null)
         {
             e.Cancel = true;

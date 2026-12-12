@@ -1,106 +1,84 @@
-# CleanSweep
+# CleanSweep 1.2.0
 
-CleanSweep is a Windows 11 style WPF desktop utility targeting **.NET 10**. It clears the contents of selected temporary and cache folders. The selected root folders themselves are preserved.
+Windows x64 WPF utility, .NET 10. Cleans contents of selected temporary/cache folders, retaining selected root folders. Same nine default locations and default enabled states as original `localsetting.json`; Prefetch remains unchecked. Custom folders, selection persistence, confirmation, cancellation and cleanup report retained. No telemetry, background services or scheduled cleanup. Folder cleanup retains its original non-elevated behaviour. Version 1.2.0 adds separate, opt-in icon repair and memory operations.
 
-## Included default locations
+## System maintenance (new in 1.2.0)
 
-Default paths are resolved from the signed-in Windows account and Windows installation. No username or drive letter is hard-coded.
+* **Rebuild icon cache:** runs only from a non-elevated main app, confirms first, verifies the desktop shell is Windows Explorer in the current session and owned by the current user, stops that process only, deletes the legacy `IconCache.db` and top-level `iconcache*.db` files under the current user's Explorer cache, then attempts to restore the shell even on failure. Thumbnail files, folders and unrelated files are not targeted. Directory/file handle checks from the cleanup engine reject linked paths. Windows may restart Explorer early or keep files locked; partial failures are reported. Desktop/taskbar and Explorer windows can disappear; finish file transfers first. If the shell fails to return, press Ctrl+Shift+Esc, select Run new task and enter `explorer.exe`. Do not repeatedly rebuild healthy caches.
+* **Clear RAM (admin):** requests a system-wide working set trim through the Windows native memory-list command. This reduces residency, not allocation/commit or actual memory leaks. Apps remain running, but may reload pages and stutter.
+* **Empty standby list (admin):** separately requests standby cache purge. Standby pages are already counted as available RAM, so the available-memory figure may barely change. Do not use routine purges, especially during gaming. Cache reloading may increase disk I/O.
+* **Live RAM:** usable physical total, used (total minus available), available (includes standby), standby size if supported, usage bar, plus signed before/after available, standby and free/zeroed changes after a successful operation. Deltas measure observed system change across the operation (including UAC approval and concurrent workloads); they are not causal or guaranteed savings. GiB and MiB use binary units. Standby/free counts use the native memory-list query and are omitted when unavailable.
+* **Privileges:** only the two memory commands request UAC. The same executable starts a short-lived helper with a fixed argument, enables `SeProfileSingleProcessPrivilege`, checks the NTSTATUS and exits without opening the main UI or loading settings. No third-party tools, downloaded executables, arbitrary elevated commands or persistent services. The NT memory-list interface is undocumented and may change; unsupported operations report failure. Run only from a trusted executable and location.
+* **Responsiveness:** maintenance runs off the WPF dispatcher, only one maintenance/folder-cleanup operation at a time per window. Existing cleanup remains limited to two file workers. Memory readings use a lightweight background snapshot every three seconds with overlap prevention, paused during maintenance; no per-process polling, forced GC, or continuous optimisation. No benchmark claims are made.
 
-- `%LOCALAPPDATA%\Temp`
-- `%LOCALAPPDATA%\Microsoft\Windows\Temporary Internet Files`
-- `%APPDATA%\Microsoft\Windows\Recent`
-- `%WINDIR%\Prefetch` (included, but unchecked by default)
-- `%WINDIR%\Temp`
-- `%LOCALAPPDATA%\Google\Chrome\User Data\Default\Cache`
-- `%LOCALAPPDATA%\NVIDIA\DXCache`
-- `%LOCALAPPDATA%\NVIDIA\GLCache`
-- `%LOCALAPPDATA%\Microsoft\Windows\INetCache\IE`
+References: [GlobalMemoryStatusEx](https://learn.microsoft.com/windows/win32/api/sysinfoapi/nf-sysinfoapi-globalmemorystatusex), [Windows working sets](https://learn.microsoft.com/windows/win32/memory/working-set), [NT memory list layout](https://ntdoc.m417z.com/system_memory_list_information).
 
-Missing folders remain visible and are reported as missing/skipped. Add more folders with **Add folder**. All folder paths, labels, default/custom flags, and enabled states are stored in `localsetting.json` beside `CleanSweep.exe`. On first launch, the packaged JSON uses Windows environment variables such as `%LOCALAPPDATA%` and `%WINDIR%`; CleanSweep expands these to absolute paths for the current PC and writes the expanded paths back to the same JSON file. Adding or removing a custom folder updates this file. Changes to folder selection are also saved.
+## Build on Windows
 
-## Safety and deletion behaviour
+Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). Open PowerShell in the extracted project directory.
 
-- Cleanup requires explicit confirmation before any deletion starts.
-- Every file and nested directory inside each selected root is targeted. The selected root folder stays in place.
-- Drive roots, Windows system folders (except Windows Temp and Prefetch), Program Files, ProgramData, complete user-profile roots, and the top-level `C:\Users` directory are protected.
-- Junctions and directory symbolic links are not traversed or removed. File links are deleted as links, not followed to their targets.
-- Files in use, access-denied items, and other failed operations are skipped and shown in the report. The app does not close running applications, take ownership, change ACLs, or request administrator elevation.
-- Files are deleted with bounded parallelism, up to four workers. Folders are removed deepest-first. The app does not apply a system-wide lock.
-- Cancellation stops further work. Items deleted before cancellation remain deleted.
-- Read-only attributes are cleared only on an item immediately before a deletion attempt. Other attributes are not intentionally changed.
+Double-click `Build-CleanSweep.cmd` for the standard unsigned build (requires .NET 10 SDK and PowerShell policy allowing local scripts). It calls the existing build script and preserves existing published settings. Alternatively run:
 
-**Important:** This is permanent deletion, not Recycle Bin cleanup. Review checked folders before pressing **Clean selected folders**. `Prefetch` is provided to match the supplied batch script, but starts unchecked because Windows manages this cache and clearing it routinely can temporarily slow application startup.
-
-## Build and publish on Windows
-
-[![Architecture diagram of itish-vs/cleansweep](https://gitdiagram.com/itish-vs/cleansweep/diagram.png)](https://gitdiagram.com/itish-vs/cleansweep?utm_source=readme&utm_medium=picture)
-
-[![Architecture diagram](https://gitdiagram.com/diagram-badge.svg)](https://gitdiagram.com/itish-vs/cleansweep?utm_source=readme&utm_medium=badge)
-
-### Requirements
-
-- Windows 10 or Windows 11, x64.
-- .NET 10 SDK. Download from [Microsoft .NET 10](https://dotnet.microsoft.com/download/dotnet/10.0).
-- Visual Studio 2026 with the **.NET desktop development** workload is optional. The command-line SDK is enough.
-
-### Publish one self-contained EXE
-
-Open PowerShell in this folder and run:
+Publish unsigned (one command):
 
 ```powershell
-Set-ExecutionPolicy -Scope Process Bypass
-.\Build-Windows.ps1
+dotnet publish .\CleanSweep.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o .\publish\win-x64
 ```
 
-The script publishes:
+Recommended build with a free local development Authenticode signature:
 
-```text
+```powershell
+.\Build-Windows.ps1 -SignLocal
+```
+
+The build script stages the output, checks that it contains the two expected files, optionally signs the final EXE and publishes it to `publish\win-x64`. It preserves an existing output `localsetting.json` so rebuilding does not reset the user's configuration. Use a new output directory or move existing old build artifacts out of the publish directory if upgrading an older build. If script execution is blocked by your policy, review both scripts and follow your organisation's PowerShell execution policy. The raw `dotnet publish` command does not invoke signing or preserve an existing output configuration in all cases.
+
+Expected clean output:
+
+```
 publish\win-x64\CleanSweep.exe
+publish\win-x64\localsetting.json
 ```
 
-The EXE is self-contained for Windows x64 and does not require the .NET runtime to be installed on the target PC. `localsetting.json` is published beside the EXE as an external configuration file, not embedded inside the EXE. Keep both files together. The app must run from a folder where the current Windows account has write permission because it updates `localsetting.json` in place. Avoid placing it under `C:\Program Files` unless write permissions are configured. The output is specific to Windows x64. For Windows ARM64, change the runtime identifier to `win-arm64` in the script and publish separately.
+The EXE includes .NET runtime and embedded icon. No separate runtime installation needed. Keep `localsetting.json` beside the EXE in a writable directory. JSON remains externally editable, and the original default values are unchanged. Paths are expanded to absolute paths on first launch if settings can be saved. Missing/malformed settings disable cleanup rather than replacing or silently ignoring the configuration. Restore the supplied JSON or repair the existing file, then restart. Back up custom settings before changes. Do not run multiple instances that edit the same settings file simultaneously; last writer wins.
 
-### Build from Visual Studio
+## Signing
 
-1. Open `CleanSweep.sln`.
-2. Set configuration to **Release**.
-3. Build the solution.
-4. To create the single-file publish output, run `Build-Windows.ps1` from the project folder.
+`-SignLocal` creates or reuses a SHA-256/RSA 3072 local code-signing certificate in the Windows current-user personal certificate store. Private key is non-exportable. No trust-store modifications, elevation, SmartScreen exclusions, Defender changes or certificate secrets are included. The output displays the actual Authenticode status; self-signed certificates normally remain untrusted on other PCs. The signature may also report an untrusted status on the build PC until its trust is explicitly established by the owner. Signing is performed after single-file publishing. Do not edit/rebundle the EXE after signing.
 
-## Troubleshooting build errors
+Inspect signature and hash:
 
-If the build reports unresolved names such as `Path`, `Directory`, `File`, `FileAttributes`, or `IOException`, ensure the source files include `using System.IO;`. The current package includes explicit imports in every file that uses file-system APIs, so it does not rely on the SDK-generated implicit import for this namespace.
-
-## Architecture
-
-- WPF UI and folder selection run on the UI thread.
-- Folder enumeration runs on a background task.
-- File deletion uses `Parallel.ForEachAsync` with a maximum of four workers.
-- Directory deletion happens after file deletion, deepest directories first.
-- Progress is reported to the UI through `IProgress<CleanupProgress>`.
-- The cancellation token is shared by scanning and deletion.
-
-## Project layout
-
-```text
-CleanSweep/
-  App.xaml
-  MainWindow.xaml
-  MainWindow.xaml.cs
-  Models/
-    CleanupModels.cs
-    FolderEntry.cs
-  Services/
-    CleanupService.cs
-    SettingsService.cs
-  localsetting.json
-  Properties/PublishProfiles/win-x64.pubxml
-  app.manifest
-  CleanSweep.csproj
-  CleanSweep.sln
-  Build-Windows.ps1
+```powershell
+Get-AuthenticodeSignature .\publish\win-x64\CleanSweep.exe | Format-List
+Get-FileHash .\publish\win-x64\CleanSweep.exe -Algorithm SHA256
 ```
 
-## Validation note
+For an existing trusted code-signing certificate with an accessible private key:
 
-This source package was assembled in a Linux environment without the .NET SDK or Windows WPF build tools. The Windows executable has therefore **not** been compiled or runtime-tested in this environment. Run `Build-Windows.ps1` on a Windows machine with the .NET 10 SDK to create and verify `CleanSweep.exe`.
+```powershell
+.\Build-Windows.ps1 -CertificateThumbprint 'YOUR_CERTIFICATE_THUMBPRINT' -TimestampServer 'YOUR_CA_TIMESTAMP_URL'
+```
+
+Use your real certificate thumbprint and your certificate authority's supported timestamp endpoint; timestamping is optional for local testing. Hardware token/provider policies may require the issuer's own SignTool workflow. Azure Artifact Signing is a separate production signing service requiring account and identity validation. Even publicly trusted signatures do not guarantee that SmartScreen prompts never occur. See Microsoft's [code signing options](https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options) and [SmartScreen reputation guidance](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation). No public certificate was supplied and no binary was signed in this package.
+
+## Safety and performance changes
+
+* Root protection now checks ancestor junctions, canonical paths, protected-tree parents and the application installation folder. Alias paths that cannot safely be verified may be skipped or blocked. Use ordinary absolute real paths. Directory guards open ancestors without delete sharing during scan and each deletion batch; item handles recheck type and reparse attributes before deleting the opened object. Windows sharing/permission checks remain enforced. File and directory reparse points are skipped; no recursive deletion call is used in production.
+* Read-only items use extended Windows deletion disposition without clearing shared hard-link attributes. Older/unsupported file systems may fail to delete such items; failures are reported. The intended targets are the same, except newly blocked unsafe or unverifiable paths. No cleanup engine can guarantee protection against every hostile concurrent filesystem change (e.g. an ordinary new file at a scanned name before deletion, remapped drive or unusual filesystem behavior). Review selected folders and close unnecessary apps before cleaning.
+* Scan uses directory enumeration metadata instead of a separate attributes call for each entry. Plan retains filenames and shared parent paths. It remains O(number of items) in memory to preserve scan-before-delete and exact planned counts. Massive scans can still consume memory.
+* Up to two file workers process batches of at most 128 files sharing a parent; directory removal runs child-first, sequentially, without grouping/sorting. Work is off the WPF dispatcher. Latest-only UI updates are coalesced at 150 ms. Folder list virtualizes and recycles rows. More workers are not necessarily faster for disk-bound deletion; stronger safety checks add filesystem calls, so actual CPU, memory and elapsed-time changes require Windows benchmarking.
+* Settings writes use unique temporary files and atomic replacement; malformed configuration handled without silently overwriting it. Longer cleanup reports are scrollable and selectable. Dark Fluent WPF theme, slate/teal palette, Segoe UI and multi-resolution icon.
+
+## Windows smoke tests
+
+Run in the extracted source directory on Windows, preferably on a local NTFS drive:
+
+```powershell
+dotnet run --project .\Tests\CleanSweep.SmokeTests.csproj -c Release
+```
+
+Creates a uniquely named disposable temp fixture. Checks drive-root and ancestor-junction rejection, nested selection deduplication, ordinary/read-only/locked files, directory/link preservation and cancellation. Requires permission to create a directory junction in the fixture. Additional tests cover exact icon cache selection, locked-file retry, unrelated file preservation, live RAM snapshot invariants and signed delta arithmetic. No real cache folders are cleaned and no memory purge or Explorer restart is performed by tests. Manually verify startup, theme/contrast, add/remove folder, selection persistence, cancellation during deletion, report, and both signed/unsigned publish paths. Test with disposable data before using on actual cache folders.
+
+## Validation status
+
+Source reviewed and XML/JSON/icon structure checked in Linux. No .NET SDK, Windows WPF runtime or Windows certificate store was available; Windows compile, runtime, tests, signature and measured performance are not verified. This revision is based on the supplied 1.1.0 source archive. The public GitHub repository was viewable, but a Git checkout was unavailable; no commit was pushed or remote source merged. No external package dependency was added. Manually verify all three maintenance buttons, UAC acceptance and cancellation, partial icon-cache failures, the shell restart, RAM values compared with Task Manager, and responsiveness during a large cleanup on Windows.

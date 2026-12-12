@@ -13,9 +13,17 @@
     <SelfContained>true</SelfContained>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
-    <DebugType>portable</DebugType>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <ApplicationIcon>Assets\CleanSweep.ico</ApplicationIcon>
+    <Version>1.2.0</Version>
+    <Product>CleanSweep</Product>
+    <Description>Local temporary file and cache cleanup utility</Description>
+    <PublishTrimmed>false</PublishTrimmed>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="Tests\**\*.cs" />
+    <Resource Include="Assets\CleanSweep.ico;Assets\CleanSweep.png" />
     <Content Include="localsetting.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
